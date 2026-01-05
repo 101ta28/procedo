@@ -57,9 +57,7 @@ const renderInline = (value: string) => {
 const markdownToHtml = (markdown: string) => {
   const lines = markdown.split('\n')
   const blocks: string[] = []
-  let listItems: string[] = []
-  let listType: 'ul' | 'ol' | null = null
-  let listHasTask = false
+  const listStack: Array<{ type: 'ul' | 'ol'; items: string[]; hasTask: boolean }> = []
   let inCodeBlock = false
   let codeFenceLang = ''
   let codeLines: string[] = []
@@ -67,13 +65,28 @@ const markdownToHtml = (markdown: string) => {
   let tableBuffer: string[] = []
 
   const flushList = () => {
-    if (listItems.length > 0 && listType) {
-      const className = listHasTask ? ' class="task-list"' : ''
-      blocks.push(`<${listType}${className}>${listItems.join('')}</${listType}>`)
+    const closeLists = (targetDepth: number) => {
+      while (listStack.length > targetDepth) {
+        const current = listStack.pop()
+        if (!current) {
+          continue
+        }
+        const className = current.hasTask ? ' class="task-list"' : ''
+        const html = `<${current.type}${className}>${current.items.join('')}</${current.type}>`
+        if (listStack.length > 0) {
+          const parent = listStack[listStack.length - 1]
+          const lastIndex = parent.items.length - 1
+          if (lastIndex >= 0) {
+            parent.items[lastIndex] = `${parent.items[lastIndex]}${html}`
+          } else {
+            parent.items.push(`<li>${html}</li>`)
+          }
+        } else {
+          blocks.push(html)
+        }
+      }
     }
-    listItems = []
-    listType = null
-    listHasTask = false
+    closeLists(0)
   }
 
   const flushCode = () => {
@@ -222,31 +235,59 @@ const markdownToHtml = (markdown: string) => {
       blocks.push(`<h5>${renderInline(trimmed.slice(4))}</h5>`)
       continue
     }
-    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-      if (listType && listType !== 'ul') {
-        flushList()
+    const listMatch = rawLine.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/)
+    if (listMatch) {
+      const indent = listMatch[1].replace(/\t/g, '  ').length
+      const level = Math.floor(indent / 2)
+      const marker = listMatch[2]
+      const content = listMatch[3].trim()
+      const type = marker.endsWith('.') ? 'ol' : 'ul'
+      const closeLists = (targetDepth: number) => {
+        while (listStack.length > targetDepth) {
+          const current = listStack.pop()
+          if (!current) {
+            continue
+          }
+          const className = current.hasTask ? ' class="task-list"' : ''
+          const html = `<${current.type}${className}>${current.items.join('')}</${current.type}>`
+          if (listStack.length > 0) {
+            const parent = listStack[listStack.length - 1]
+            const lastIndex = parent.items.length - 1
+            if (lastIndex >= 0) {
+              parent.items[lastIndex] = `${parent.items[lastIndex]}${html}`
+            } else {
+              parent.items.push(`<li>${html}</li>`)
+            }
+          } else {
+            blocks.push(html)
+          }
+        }
       }
-      const taskMatch = trimmed.slice(2).match(/^\[( |x|X)\]\s+(.*)$/)
-      listType = 'ul'
+      if (listStack.length > level + 1) {
+        closeLists(level + 1)
+      }
+      if (listStack.length === level + 1 && listStack[listStack.length - 1]?.type !== type) {
+        closeLists(level)
+      }
+      while (listStack.length < level + 1) {
+        listStack.push({ type, items: [], hasTask: false })
+      }
+      if (listStack.length === level + 1 && listStack[listStack.length - 1]?.type !== type) {
+        listStack.pop()
+        listStack.push({ type, items: [], hasTask: false })
+      }
+      const currentList = listStack[listStack.length - 1]
+      const taskMatch = content.match(/^\[( |x|X)\]\s+(.*)$/)
       if (taskMatch) {
-        listHasTask = true
+        currentList.hasTask = true
         const checked = taskMatch[1].toLowerCase() === 'x'
         const label = renderInline(taskMatch[2])
-        listItems.push(
+        currentList.items.push(
           `<li><label class="task-item"><input type="checkbox" disabled ${checked ? 'checked' : ''} /><span>${label}</span></label></li>`
         )
       } else {
-        listItems.push(`<li>${renderInline(trimmed.slice(2))}</li>`)
+        currentList.items.push(`<li>${renderInline(content)}</li>`)
       }
-      continue
-    }
-    const orderedMatch = trimmed.match(/^(\d+)\.\s+(.*)$/)
-    if (orderedMatch) {
-      if (listType && listType !== 'ol') {
-        flushList()
-      }
-      listType = 'ol'
-      listItems.push(`<li>${renderInline(orderedMatch[2])}</li>`)
       continue
     }
     flushList()
