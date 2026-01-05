@@ -54,7 +54,10 @@ const renderInline = (value: string) => {
     .replace(/~~([^~]+)~~/g, '<del>$1</del>')
 }
 
-const markdownToHtml = (markdown: string) => {
+const markdownToHtml = (
+  markdown: string,
+  options?: { taskStates?: Record<number, boolean>; enableTasks?: boolean }
+) => {
   const lines = markdown.split('\n')
   const blocks: string[] = []
   const listStack: Array<{ type: 'ul' | 'ol'; items: string[]; hasTask: boolean }> = []
@@ -63,6 +66,7 @@ const markdownToHtml = (markdown: string) => {
   let codeLines: string[] = []
   let quoteLines: string[] = []
   let tableBuffer: string[] = []
+  let taskIndex = 0
 
   const flushList = () => {
     const closeLists = (targetDepth: number) => {
@@ -281,9 +285,16 @@ const markdownToHtml = (markdown: string) => {
       if (taskMatch) {
         currentList.hasTask = true
         const checked = taskMatch[1].toLowerCase() === 'x'
+        const index = taskIndex
+        const checkedOverride = options?.taskStates?.[index]
+        taskIndex += 1
         const label = renderInline(taskMatch[2])
+        const finalChecked = checkedOverride ?? checked
+        const disabledAttr = options?.enableTasks ? '' : 'disabled'
         currentList.items.push(
-          `<li><label class="task-item"><input type="checkbox" disabled ${checked ? 'checked' : ''} /><span>${label}</span></label></li>`
+          `<li><label class="task-item"><input type="checkbox" data-task-index="${index}" ${disabledAttr} ${
+            finalChecked ? 'checked' : ''
+          } /><span>${label}</span></label></li>`
         )
       } else {
         currentList.items.push(`<li>${renderInline(content)}</li>`)
@@ -375,6 +386,7 @@ function App() {
   const [isDragActive, setIsDragActive] = useState(false)
   const [viewerCheckedSteps, setViewerCheckedSteps] = useState<Set<string>>(new Set())
   const [viewerStepImages, setViewerStepImages] = useState<Record<string, ProcedoStepImage[]>>({})
+  const [viewerTaskChecks, setViewerTaskChecks] = useState<Record<string, Record<number, boolean>>>({})
   const viewerImageUrlsRef = useRef<Record<string, string>>({})
   const editorImageUrlsRef = useRef<Record<string, string>>({})
   const lastSavedStepRef = useRef<{ id: string | null; title: string; description: string }>({
@@ -1277,6 +1289,35 @@ function App() {
     await loadViewerStepImages(stepId)
   }
 
+  const handleViewerTaskToggle = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target
+    if (!(target instanceof HTMLInputElement)) {
+      return
+    }
+    if (target.type !== 'checkbox') {
+      return
+    }
+    const indexValue = target.dataset.taskIndex
+    if (!indexValue || !selectedStepId) {
+      return
+    }
+    const index = Number(indexValue)
+    if (!Number.isFinite(index)) {
+      return
+    }
+    setViewerTaskChecks((prev) => {
+      const stepChecks = prev[selectedStepId] ?? {}
+      const nextChecked = !(stepChecks[index] ?? false)
+      return {
+        ...prev,
+        [selectedStepId]: {
+          ...stepChecks,
+          [index]: nextChecked,
+        },
+      }
+    })
+  }
+
   const handleViewerCheck = (stepId: string) => {
     const wasChecked = viewerCheckedSteps.has(stepId)
     setViewerCheckedSteps((prev) => {
@@ -1737,7 +1778,13 @@ function App() {
                   {selectedStep.description ? (
                     <div
                       className="viewer-markdown"
-                      dangerouslySetInnerHTML={{ __html: markdownToHtml(selectedStep.description) }}
+                      onClick={handleViewerTaskToggle}
+                      dangerouslySetInnerHTML={{
+                        __html: markdownToHtml(selectedStep.description, {
+                          taskStates: viewerTaskChecks[selectedStep.step_id],
+                          enableTasks: true,
+                        }),
+                      }}
                     />
                   ) : (
                     <p>詳細がまだ入力されていません。</p>
@@ -1987,22 +2034,24 @@ function App() {
                         プレビュー
                       </button>
                     </div>
-                    {showStepPreview ? (
-                      <div
-                        className="editor-preview"
-                        dangerouslySetInnerHTML={{
-                          __html: markdownToHtml(stepDescription || 'プレビューは空です。'),
-                        }}
-                      />
-                    ) : (
-                      <textarea
-                        rows={6}
-                        value={stepDescription}
-                        onChange={(event) => setStepDescription(event.target.value)}
-                        placeholder="Markdown で記述可能"
-                        disabled={!canEditStepFields}
-                      />
-                    )}
+                  {showStepPreview ? (
+                    <div
+                      className="editor-preview"
+                      dangerouslySetInnerHTML={{
+                        __html: markdownToHtml(stepDescription || 'プレビューは空です。', {
+                          enableTasks: false,
+                        }),
+                      }}
+                    />
+                  ) : (
+                    <textarea
+                      rows={6}
+                      value={stepDescription}
+                      onChange={(event) => setStepDescription(event.target.value)}
+                      placeholder="Markdown で記述可能"
+                      disabled={!canEditStepFields}
+                    />
+                  )}
                   </label>
                   {isStepDirty ? <p className="dirty-note">未保存の変更があります</p> : null}
                   <div className="action-row split">

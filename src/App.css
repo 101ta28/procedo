@@ -483,13 +483,13 @@
   display: inline-flex;
   gap: 0.5rem;
   align-items: center;
-  cursor: default;
+  cursor: pointer;
 }
 
 .viewer-markdown .task-item input {
   width: 16px;
   height: 16px;
-  pointer-events: none;
+  cursor: pointer;
 }
 
 .viewer-markdown pre {
