@@ -3,8 +3,13 @@ import { ipcRenderer, contextBridge } from 'electron'
 contextBridge.exposeInMainWorld('procedo', {
   dbCreate: () => ipcRenderer.invoke('db:create'),
   dbOpen: () => ipcRenderer.invoke('db:open'),
+  dbOpenPath: (input: { path: string }) => ipcRenderer.invoke('db:open_path', input),
   uiGetMode: () => ipcRenderer.invoke('ui:get_mode'),
   uiSetMode: (input: { mode: 'editor' | 'viewer' }) => ipcRenderer.invoke('ui:set_mode', input),
+  settingsGet: () => ipcRenderer.invoke('settings:get'),
+  settingsUpdate: (input: {
+    patch: { autoSaveEnabled?: boolean; autoSaveDelayMs?: number; confirmBeforeDelete?: boolean }
+  }) => ipcRenderer.invoke('settings:update', input),
   docCreate: (input: { title: string; description?: string | null }) =>
     ipcRenderer.invoke('doc:create', input),
   docList: () => ipcRenderer.invoke('doc:list'),

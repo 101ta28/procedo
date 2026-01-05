@@ -6,7 +6,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 const SCHEMA_VERSION = "1.0.0";
 const UI_MODE_KEY = "ui_mode";
+const SETTINGS_KEY = "settings_json";
+const defaultSettings = {
+  autoSaveEnabled: true,
+  autoSaveDelayMs: 900,
+  confirmBeforeDelete: true
+};
 let currentDb = null;
+let currentPath = null;
 function getSchemaSql() {
   const appRoot = process.env.APP_ROOT ?? path.join(process.cwd());
   const schemaPath = path.join(appRoot, "electron", "db", "schema.sql");
@@ -55,16 +62,22 @@ function nowIso() {
 function createDatabase(dbPath) {
   currentDb == null ? void 0 : currentDb.close();
   currentDb = openConnection(dbPath);
+  currentPath = dbPath;
   return { dbPath };
 }
 function openDatabase(dbPath) {
   currentDb == null ? void 0 : currentDb.close();
   currentDb = openConnection(dbPath);
+  currentPath = dbPath;
   return { dbPath };
 }
 function closeDatabase() {
   currentDb == null ? void 0 : currentDb.close();
   currentDb = null;
+  currentPath = null;
+}
+function getCurrentDatabasePath() {
+  return currentPath;
 }
 function getUiMode() {
   const db = requireDb();
@@ -74,6 +87,34 @@ function getUiMode() {
 function setUiMode(mode) {
   const db = requireDb();
   db.prepare("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(UI_MODE_KEY, mode);
+}
+function normalizeSettings(settings) {
+  const delay = Number.isFinite(settings.autoSaveDelayMs) ? settings.autoSaveDelayMs : 900;
+  return {
+    autoSaveEnabled: Boolean(settings.autoSaveEnabled),
+    autoSaveDelayMs: Math.min(5e3, Math.max(400, Math.round(delay))),
+    confirmBeforeDelete: Boolean(settings.confirmBeforeDelete)
+  };
+}
+function getSettings() {
+  const db = requireDb();
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(SETTINGS_KEY);
+  if (!(row == null ? void 0 : row.value)) {
+    return { ...defaultSettings };
+  }
+  try {
+    const parsed = JSON.parse(row.value);
+    return normalizeSettings({ ...defaultSettings, ...parsed });
+  } catch (error) {
+    return { ...defaultSettings };
+  }
+}
+function updateSettings(patch) {
+  const db = requireDb();
+  const current = getSettings();
+  const next = normalizeSettings({ ...current, ...patch });
+  db.prepare("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(SETTINGS_KEY, JSON.stringify(next));
+  return next;
 }
 function createDocument(input) {
   const db = requireDb();
@@ -243,6 +284,103 @@ function deleteImage(imageId) {
   const db = requireDb();
   db.prepare("DELETE FROM images WHERE image_id = ?").run(imageId);
 }
+const LOCK_SUFFIX = ".lock";
+const BACKUP_DIR_NAME = ".procedo_backups";
+const MAX_BACKUPS = 10;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+function getLockPath(dbPath) {
+  return `${dbPath}${LOCK_SUFFIX}`;
+}
+async function ensureDbLock(dbPath) {
+  const lockPath = getLockPath(dbPath);
+  if (fs.existsSync(lockPath)) {
+    try {
+      const raw = fs.readFileSync(lockPath, "utf-8");
+      const payload = JSON.parse(raw);
+      if (payload.pid && payload.pid === process.pid) {
+        return { ok: true };
+      }
+    } catch (error) {
+    }
+    const confirm = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["強制解除する", "キャンセル"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Lock Detected",
+      message: "既に別の Procedo がこのファイルを開いています。強制解除しますか？",
+      detail: dbPath
+    });
+    if (confirm.response !== 0) {
+      return { ok: false, error: "locked" };
+    }
+    try {
+      fs.unlinkSync(lockPath);
+    } catch (error) {
+      return { ok: false, error: "failed to remove lock" };
+    }
+  }
+  try {
+    const payload = {
+      pid: process.pid,
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    fs.writeFileSync(lockPath, JSON.stringify(payload), { encoding: "utf-8", flag: "wx" });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "failed to lock" };
+  }
+}
+function releaseDbLock(dbPath) {
+  const lockPath = getLockPath(dbPath);
+  try {
+    if (fs.existsSync(lockPath)) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch (error) {
+  }
+}
+function maybeBackup(dbPath) {
+  if (!dbPath) {
+    return;
+  }
+  if (!fs.existsSync(dbPath)) {
+    return;
+  }
+  const backupDir = path.join(path.dirname(dbPath), BACKUP_DIR_NAME);
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+  } catch (error) {
+    return;
+  }
+  const ext = path.extname(dbPath);
+  const base = path.basename(dbPath, ext);
+  const timestamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+  const backupName = `${base}-${timestamp}${ext || ".prcd"}`;
+  const backupPath = path.join(backupDir, backupName);
+  try {
+    fs.copyFileSync(dbPath, backupPath);
+  } catch (error) {
+    return;
+  }
+  try {
+    const backups = fs.readdirSync(backupDir).filter((name) => name.startsWith(`${base}-`) && name.endsWith(ext || ".prcd")).map((name) => {
+      const full = path.join(backupDir, name);
+      const stat = fs.statSync(full);
+      return { name, full, mtimeMs: stat.mtimeMs };
+    }).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (backups.length > MAX_BACKUPS) {
+      const stale = backups.slice(MAX_BACKUPS);
+      for (const item of stale) {
+        try {
+          fs.unlinkSync(item.full);
+        } catch (error) {
+        }
+      }
+    }
+  } catch (error) {
+  }
+}
 function registerIpcHandlers() {
   ipcMain.handle("db:create", async () => {
     const result = await dialog.showSaveDialog({
@@ -254,7 +392,18 @@ function registerIpcHandlers() {
     if (result.canceled || !result.filePath) {
       return { ok: false, error: "canceled" };
     }
+    if (path.extname(result.filePath).toLowerCase() !== ".prcd") {
+      return { ok: false, error: "invalid file type" };
+    }
     if (fs.existsSync(result.filePath)) {
+      try {
+        const stat = fs.statSync(result.filePath);
+        if (!stat.isFile()) {
+          return { ok: false, error: "invalid file type" };
+        }
+      } catch (error) {
+        return { ok: false, error: "invalid file type" };
+      }
       const confirm = await dialog.showMessageBox({
         type: "warning",
         buttons: ["上書きする", "キャンセル"],
@@ -269,6 +418,14 @@ function registerIpcHandlers() {
       }
     }
     try {
+      const existingPath = getCurrentDatabasePath();
+      if (existingPath && existingPath !== result.filePath) {
+        releaseDbLock(existingPath);
+      }
+      const lockResult = await ensureDbLock(result.filePath);
+      if (!lockResult.ok) {
+        return { ok: false, error: lockResult.error ?? "locked" };
+      }
       const { dbPath } = createDatabase(result.filePath);
       const docs = listDocuments();
       if (docs.length === 0) {
@@ -277,6 +434,7 @@ function registerIpcHandlers() {
       }
       return { ok: true, dbPath };
     } catch (error) {
+      releaseDbLock(result.filePath);
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
     }
   });
@@ -290,7 +448,26 @@ function registerIpcHandlers() {
     if (result.canceled || result.filePaths.length === 0) {
       return { ok: false, error: "canceled" };
     }
+    if (path.extname(result.filePaths[0]).toLowerCase() !== ".prcd") {
+      return { ok: false, error: "invalid file type" };
+    }
     try {
+      const stat = fs.statSync(result.filePaths[0]);
+      if (!stat.isFile()) {
+        return { ok: false, error: "invalid file type" };
+      }
+    } catch (error) {
+      return { ok: false, error: "invalid file type" };
+    }
+    try {
+      const existingPath = getCurrentDatabasePath();
+      if (existingPath && existingPath !== result.filePaths[0]) {
+        releaseDbLock(existingPath);
+      }
+      const lockResult = await ensureDbLock(result.filePaths[0]);
+      if (!lockResult.ok) {
+        return { ok: false, error: lockResult.error ?? "locked" };
+      }
       const { dbPath } = openDatabase(result.filePaths[0]);
       const docs = listDocuments();
       if (docs.length === 0) {
@@ -299,6 +476,46 @@ function registerIpcHandlers() {
       }
       return { ok: true, dbPath };
     } catch (error) {
+      releaseDbLock(result.filePaths[0]);
+      return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
+    }
+  });
+  ipcMain.handle("db:open_path", async (_event, input) => {
+    if (!(input == null ? void 0 : input.path)) {
+      return { ok: false, error: "path is required" };
+    }
+    if (path.extname(input.path).toLowerCase() !== ".prcd") {
+      return { ok: false, error: "invalid file type" };
+    }
+    if (!fs.existsSync(input.path)) {
+      return { ok: false, error: "file not found" };
+    }
+    try {
+      const stat = fs.statSync(input.path);
+      if (!stat.isFile()) {
+        return { ok: false, error: "invalid file type" };
+      }
+    } catch (error) {
+      return { ok: false, error: "invalid file type" };
+    }
+    try {
+      const existingPath = getCurrentDatabasePath();
+      if (existingPath && existingPath !== input.path) {
+        releaseDbLock(existingPath);
+      }
+      const lockResult = await ensureDbLock(input.path);
+      if (!lockResult.ok) {
+        return { ok: false, error: lockResult.error ?? "locked" };
+      }
+      const { dbPath } = openDatabase(input.path);
+      const docs = listDocuments();
+      if (docs.length === 0) {
+        const baseTitle = path.basename(dbPath, path.extname(dbPath)) || "新規手順書";
+        createDocument({ title: baseTitle, description: null });
+      }
+      return { ok: true, dbPath };
+    } catch (error) {
+      releaseDbLock(input.path);
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
     }
   });
@@ -320,6 +537,26 @@ function registerIpcHandlers() {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
     }
   });
+  ipcMain.handle("settings:get", async () => {
+    try {
+      const settings = getSettings();
+      return { ok: true, settings };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
+    }
+  });
+  ipcMain.handle("settings:update", async (_event, input) => {
+    if (!(input == null ? void 0 : input.patch)) {
+      return { ok: false, error: "patch is required" };
+    }
+    try {
+      const settings = updateSettings(input.patch);
+      maybeBackup(getCurrentDatabasePath());
+      return { ok: true, settings };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
+    }
+  });
   ipcMain.handle("doc:create", async (_event, input) => {
     var _a;
     if (!((_a = input == null ? void 0 : input.title) == null ? void 0 : _a.trim())) {
@@ -327,6 +564,7 @@ function registerIpcHandlers() {
     }
     try {
       const { doc_id } = createDocument({ title: input.title.trim(), description: input.description });
+      maybeBackup(getCurrentDatabasePath());
       return { ok: true, doc_id };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -357,8 +595,12 @@ function registerIpcHandlers() {
       if (!(input == null ? void 0 : input.doc_id) || !input.patch) {
         return { ok: false, error: "doc_id and patch are required" };
       }
+      if (typeof input.patch.title === "string" && input.patch.title.trim() === "") {
+        return { ok: false, error: "title is required" };
+      }
       try {
         updateDocument(input.doc_id, input.patch);
+        maybeBackup(getCurrentDatabasePath());
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -371,6 +613,7 @@ function registerIpcHandlers() {
     }
     try {
       deleteDocument(input.doc_id);
+      maybeBackup(getCurrentDatabasePath());
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -392,6 +635,7 @@ function registerIpcHandlers() {
           title: input.title.trim(),
           description: input.description
         });
+        maybeBackup(getCurrentDatabasePath());
         return { ok: true, step_id };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -415,8 +659,12 @@ function registerIpcHandlers() {
       if (!(input == null ? void 0 : input.step_id) || !input.patch) {
         return { ok: false, error: "step_id and patch are required" };
       }
+      if (typeof input.patch.title === "string" && input.patch.title.trim() === "") {
+        return { ok: false, error: "title is required" };
+      }
       try {
         updateStep(input.step_id, input.patch);
+        maybeBackup(getCurrentDatabasePath());
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -429,6 +677,7 @@ function registerIpcHandlers() {
     }
     try {
       deleteStep(input.step_id);
+      maybeBackup(getCurrentDatabasePath());
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -443,14 +692,24 @@ function registerIpcHandlers() {
       if (!(input == null ? void 0 : input.filename) || !(input == null ? void 0 : input.mime) || !(input == null ? void 0 : input.buffer)) {
         return { ok: false, error: "filename, mime, buffer are required" };
       }
+      if (!input.mime.startsWith("image/")) {
+        return { ok: false, error: "invalid image type" };
+      }
       try {
         const data = Buffer.from(new Uint8Array(input.buffer));
+        if (data.length === 0) {
+          return { ok: false, error: "empty image" };
+        }
+        if (data.length > MAX_IMAGE_BYTES) {
+          return { ok: false, error: "image too large" };
+        }
         const { image_id, size } = addImage({
           doc_id: input.doc_id,
           filename: input.filename,
           mime: input.mime,
           buffer: data
         });
+        maybeBackup(getCurrentDatabasePath());
         return { ok: true, image_id, size };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -487,6 +746,7 @@ function registerIpcHandlers() {
       }
       try {
         linkStepImage({ step_id: input.step_id, image_id: input.image_id, caption: input.caption });
+        maybeBackup(getCurrentDatabasePath());
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -499,6 +759,7 @@ function registerIpcHandlers() {
     }
     try {
       unlinkStepImage({ step_id: input.step_id, image_id: input.image_id });
+      maybeBackup(getCurrentDatabasePath());
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -524,6 +785,7 @@ function registerIpcHandlers() {
     }
     try {
       deleteImage(input.image_id);
+      maybeBackup(getCurrentDatabasePath());
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "unknown error" };
@@ -555,6 +817,10 @@ function createWindow() {
 }
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
+    const dbPath = getCurrentDatabasePath();
+    if (dbPath) {
+      releaseDbLock(dbPath);
+    }
     closeDatabase();
     app.quit();
     win = null;
@@ -566,6 +832,10 @@ app.on("activate", () => {
   }
 });
 app.on("before-quit", () => {
+  const dbPath = getCurrentDatabasePath();
+  if (dbPath) {
+    releaseDbLock(dbPath);
+  }
   closeDatabase();
 });
 app.whenReady().then(() => {

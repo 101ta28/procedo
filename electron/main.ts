@@ -1,8 +1,8 @@
 import { app, BrowserWindow } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { closeDatabase } from './db'
-import { registerIpcHandlers } from './ipc'
+import { closeDatabase, getCurrentDatabasePath } from './db'
+import { registerIpcHandlers, releaseDbLock } from './ipc'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -50,6 +50,10 @@ function createWindow() {
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
+    const dbPath = getCurrentDatabasePath()
+    if (dbPath) {
+      releaseDbLock(dbPath)
+    }
     closeDatabase()
     app.quit()
     win = null
@@ -65,6 +69,10 @@ app.on('activate', () => {
 })
 
 app.on('before-quit', () => {
+  const dbPath = getCurrentDatabasePath()
+  if (dbPath) {
+    releaseDbLock(dbPath)
+  }
   closeDatabase()
 })
 

@@ -9,7 +9,8 @@
   },
   "files": [
     "dist",
-    "dist-electron"
+    "dist-electron",
+    "electron/db/schema.sql"
   ],
   "mac": {
     "target": [
@@ -38,6 +39,8 @@
     "target": [
       "AppImage"
     ],
-    "artifactName": "${productName}-Linux-${version}.${ext}"
+    "artifactName": "${productName}-Linux-${version}.${ext}",
+    "category": "Office",
+    "icon": "procedo_icon_teal_256.png"
   }
 }

@@ -3,8 +3,11 @@ const electron = require("electron");
 electron.contextBridge.exposeInMainWorld("procedo", {
   dbCreate: () => electron.ipcRenderer.invoke("db:create"),
   dbOpen: () => electron.ipcRenderer.invoke("db:open"),
+  dbOpenPath: (input) => electron.ipcRenderer.invoke("db:open_path", input),
   uiGetMode: () => electron.ipcRenderer.invoke("ui:get_mode"),
   uiSetMode: (input) => electron.ipcRenderer.invoke("ui:set_mode", input),
+  settingsGet: () => electron.ipcRenderer.invoke("settings:get"),
+  settingsUpdate: (input) => electron.ipcRenderer.invoke("settings:update", input),
   docCreate: (input) => electron.ipcRenderer.invoke("doc:create", input),
   docList: () => electron.ipcRenderer.invoke("doc:list"),
   docGet: (input) => electron.ipcRenderer.invoke("doc:get", input),

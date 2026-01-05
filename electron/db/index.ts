@@ -5,6 +5,19 @@ import path from 'node:path'
 
 const SCHEMA_VERSION = '1.0.0'
 const UI_MODE_KEY = 'ui_mode'
+const SETTINGS_KEY = 'settings_json'
+
+export type AppSettings = {
+  autoSaveEnabled: boolean
+  autoSaveDelayMs: number
+  confirmBeforeDelete: boolean
+}
+
+const defaultSettings: AppSettings = {
+  autoSaveEnabled: true,
+  autoSaveDelayMs: 900,
+  confirmBeforeDelete: true,
+}
 
 let currentDb: Database.Database | null = null
 let currentPath: string | null = null
@@ -104,6 +117,40 @@ export function setUiMode(mode: 'editor' | 'viewer'): void {
   const db = requireDb()
   db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(UI_MODE_KEY, mode)
+}
+
+function normalizeSettings(settings: AppSettings): AppSettings {
+  const delay = Number.isFinite(settings.autoSaveDelayMs) ? settings.autoSaveDelayMs : 900
+  return {
+    autoSaveEnabled: Boolean(settings.autoSaveEnabled),
+    autoSaveDelayMs: Math.min(5000, Math.max(400, Math.round(delay))),
+    confirmBeforeDelete: Boolean(settings.confirmBeforeDelete),
+  }
+}
+
+export function getSettings(): AppSettings {
+  const db = requireDb()
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(SETTINGS_KEY) as
+    | { value?: string }
+    | undefined
+  if (!row?.value) {
+    return { ...defaultSettings }
+  }
+  try {
+    const parsed = JSON.parse(row.value) as Partial<AppSettings>
+    return normalizeSettings({ ...defaultSettings, ...parsed })
+  } catch (error) {
+    return { ...defaultSettings }
+  }
+}
+
+export function updateSettings(patch: Partial<AppSettings>): AppSettings {
+  const db = requireDb()
+  const current = getSettings()
+  const next = normalizeSettings({ ...current, ...patch })
+  db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(SETTINGS_KEY, JSON.stringify(next))
+  return next
 }
 
 export type DocumentRow = {

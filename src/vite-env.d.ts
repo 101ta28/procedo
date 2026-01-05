@@ -49,12 +49,25 @@ type ProcedoStepImage = ProcedoImage & {
   caption: string | null
 }
 
+type AppSettings = {
+  autoSaveEnabled: boolean
+  autoSaveDelayMs: number
+  confirmBeforeDelete: boolean
+}
+
 interface Window {
   procedo: {
     dbCreate: () => Promise<ProcedoDbResult>
     dbOpen: () => Promise<ProcedoDbResult>
+    dbOpenPath: (input: { path: string }) => Promise<ProcedoDbResult>
     uiGetMode: () => Promise<{ ok: boolean; mode?: 'editor' | 'viewer'; error?: string }>
     uiSetMode: (input: { mode: 'editor' | 'viewer' }) => Promise<{ ok: boolean; error?: string }>
+    settingsGet: () => Promise<{ ok: boolean; settings?: AppSettings; error?: string }>
+    settingsUpdate: (input: { patch: Partial<AppSettings> }) => Promise<{
+      ok: boolean
+      settings?: AppSettings
+      error?: string
+    }>
     docCreate: (input: { title: string; description?: string | null }) => Promise<{
       ok: boolean
       doc_id?: string

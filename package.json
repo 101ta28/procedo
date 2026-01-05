@@ -1,7 +1,9 @@
 {
   "name": "procedo",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.0.1",
+  "description": "Procedure workspace for field operations.",
+  "author": "101ta28",
   "type": "module",
   "scripts": {
     "dev": "vite",
